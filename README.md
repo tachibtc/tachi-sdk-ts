@@ -73,14 +73,16 @@ console.log(info.result);
 | `getAddressVtxos(address, includeSpent?)` | `GET /tachi_addressVtxos` | VTXOs owned by an address/pubkey |
 | `getLockedVtxos(vault)` | `GET /tachi_vtxoLocked` | VTXOs locked to a vault |
 | `listVaults(user, options?)` | `GET /tachi_listVaults` | Paginated list of a user's vaults |
+| `getVault(vaultId, opts?)` | `GET /tachi_vault` | One vault plus its locked balance |
+| `getVaultExits(vaultId, apiKey)` | `GET /tachi_vaultExits` | Usable exit paths and fee estimates (API key required) |
 | `broadcastTxAsync(tx)` | `POST /tachi_txBroadcastAsync` | Broadcast tx (fire & forget) |
 | `broadcastTxSync(tx)` | `POST /tachi_txBroadcastSync` | Broadcast tx (wait for CheckTx) |
 | `query(params)` | `GET /tachi_query` | ABCI query |
 | `bitcoinRPC(request)` | `POST /` | Bitcoin JSON-RPC proxy |
 | `getAddress(address)` | `GET /tachi_address` | Balance, nonce & VTXO count |
-| `getBalance(address)` | `GET /tachi_balance` | Spendable balance |
+| `getBalance(address)` | `GET /tachi_balance` | Total, available, locked & pending balance |
 | `getNonce(address)` | `GET /tachi_nonce` | Current transaction nonce |
-| `getAddressTransactions(address, opts?)` | `GET /tachi_addressTransactions` | Address history (**slow — see below**) |
+| `getAddressTransactions(address, opts?)` | `GET /tachi_addressTransactions` | Address history, optional `type` / `afterHeight` filters (**slow — see below**) |
 | `getTransaction(hash, opts?)` | `GET /tachi_tx` | Transaction by hash, optional HAT/RIP proofs |
 | `getRawTransaction(hash)` | `GET /tachi_txRaw` | Raw transaction hex |
 | `listTransactions(opts?)` | `GET /tachi_listTransactions` | Recent transactions (**slow — see below**) |
@@ -88,7 +90,14 @@ console.log(info.result);
 | `getMempoolByAddress(address)` | `GET /tachi_mempoolByAddress` | Pending transactions for an address |
 | `decodeTransaction(tx)` | `POST /tachi_txDecode` | Decode raw hex without broadcasting |
 | `validateTransaction(tx)` | `POST /tachi_txValidate` | Validate raw hex without broadcasting |
-| `getFeeEstimate()` | `GET /tachi_feeEstimate` | Recommended / avg / min fee |
+| `getFeeEstimate(opts?)` | `GET /tachi_feeEstimate` | Recommended / avg / min fee, optionally per `type` and for `gas` units |
+| `getTxStatus(hash)` | `GET /tachi_txStatus` | Finality: mempool → committed → epoch_closed → l1_anchored |
+| `getWithdraw(txHash)` | `GET /tachi_withdraw` | L1 payout record of a TxWithdraw |
+| `getDepositStatus(txid, vout)` | `GET /tachi_depositStatus` | Whether an L1 outpoint can be deposited |
+| `verifyProof(rip)` | `POST /tachi_proofVerify` | Verify a RIP proof against this node's epoch roots |
+| `getSettlementInfo()` | `GET /tachi_settlementInfo` | L1 settlement address, lag & anchor budget |
+| `getPaymentRequest(id)` | `GET /tachi_paymentRequest` | One on-chain payment request |
+| `listPaymentRequests(params)` | `GET /tachi_listPaymentRequests` | A payee's payment requests (`limit` / `offset`) |
 | `getBlockByHeight(height)` | `GET /tachi_block` | Block with transactions |
 | `getBlock({height\|hash})` | `GET /tachi_getBlock` | Block by height or hash |
 | `getBlockHash(height)` | `GET /tachi_getBlockHash` | Block hash at a height |
@@ -99,22 +108,27 @@ console.log(info.result);
 | `getStats()` | `GET /tachi_stats` | Chain-wide counters |
 | `getSupply()` | `GET /tachi_supply` | Total supply & VTXO count |
 | `search(q)` | `GET /tachi_search` | Resolve height/hash/address/VTXO |
-| `getNodeInfo()` | `GET /tachi_nodeInfo` | Node identity & sync status |
+| `getNodeInfo()` | `GET /tachi_nodeInfo` | Node identity, sync status, feature activations & EVM chain id |
 | `getConsensusState()` | `GET /tachi_consensusState` | CometBFT consensus dump |
 | `getValidatorsPower()` | `GET /tachi_validatorsPower` | Voting power distribution |
 | `getWatchtowerStatus()` | `GET /tachi_watchtower/status` | Watchtower mode & scan progress |
 | `getWatchtowerReceipts(opts?)` | `GET /tachi_watchtower/receipts` | Observed L1 vault spends |
 | `signTransaction(refund)` | `POST /tachi_signTransaction` | Quorum co-sign a vault refund |
+| `signTransfer(transfer)` | `POST /tachi_signTransfer` | Quorum co-sign a cooperative vault transfer |
 | `evmCall(request)` | `POST /tachi_evmCall` | Read-only EVM call, or deploy gas estimate |
 | `getEvmCode(address)` | `GET /tachi_evmCode` | Runtime code at an EVM address |
 | `getEvmReceipt(hash)` | `GET /tachi_evmReceipt` | Receipt of a deploy or call |
+| `getEvmLogs(filter)` | `GET /tachi_evmLogs` | Event logs by height range, address & topics (`eth_getLogs`) |
+| `getEvmPubkey(address)` | `GET /tachi_evmPubkey` | Pubkey and P2TR address an EVM address derives from |
+| `getEvmAccount(address)` | `GET /tachi_evmAccount` | EVM nonce and contract info |
+| `getEvmStorage(address, slot)` | `GET /tachi_evmStorage` | One contract storage slot |
 | `getEvmNonce(pubKey)` | `GET /tachi_nonce` | Nonce to sign the next EVM tx with |
 | `sendEvmTx(tx)` | `POST /tachi_txBroadcastSync` | Broadcast a signed EVM tx |
 | `watch(filters, opts?)` | `WS /tachi_ws` | Live event stream |
 
 > **Note:** every endpoint except `/health` and the Bitcoin RPC proxy is namespaced under `tachi_`. SDK versions before 0.2.0 used unprefixed paths and will 404 against current daemons.
 
-This covers all 50 daemon routes except `POST /tachi_validators/register`, which is documented below.
+This covers every daemon route except `POST /tachi_validators/register` (documented below) and `GET /health/chain`.
 
 ### Live events
 
