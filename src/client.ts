@@ -550,7 +550,13 @@ export class TachiClient {
     return this.get("/tachi_balance", { address });
   }
 
-  /** Current transaction nonce for an address. */
+  /**
+   * `{address, nonce, next_nonce}` for an address. `nonce` is the next
+   * expected nonce: the one its next EVM tx must carry. `next_nonce` is a
+   * deprecated alias (one too high on daemons before tachibtc/daemon#162).
+   * Only EVM txs are nonce-checked; other tx types sign a nonce the daemon
+   * never checks, since spending their VTXOs blocks replays.
+   */
   async getNonce(address: string): Promise<Record<string, unknown>> {
     return this.get("/tachi_nonce", { address });
   }
@@ -904,9 +910,11 @@ export class TachiClient {
   /**
    * The nonce the sender's next EVM transaction must use.
    *
-   * This is the `nonce` field of `/tachi_nonce`, not `next_nonce`: the daemon
-   * stores the next expected nonce, so `next_nonce` is one too high for
-   * signing.
+   * This is the `nonce` field of `/tachi_nonce`, not the deprecated
+   * `next_nonce`, which daemons before tachibtc/daemon#162 report one too
+   * high. It reads committed state: to send several txs before the first
+   * commits, count up from it locally (the daemon queues up to 64 ahead).
+   * Each tx needs its own unspent VTXOs for gas.
    *
    * @param pubKey - Sender's 32-byte x-only public key, hex.
    */
