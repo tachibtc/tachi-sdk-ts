@@ -97,7 +97,7 @@ console.log(info.result);
 | `verifyProof(rip)` | `POST /tachi_proofVerify` | Verify a RIP proof against this node's epoch roots |
 | `getSettlementInfo()` | `GET /tachi_settlementInfo` | L1 settlement address, lag & anchor budget |
 | `getPaymentRequest(id)` | `GET /tachi_paymentRequest` | One on-chain payment request |
-| `listPaymentRequests(params)` | `GET /tachi_listPaymentRequests` | A payee's payment requests (`limit` / `offset`) |
+| `listPaymentRequests(params)` | `GET /tachi_listPaymentRequests` | A payee's payment requests (`limit` / `offset`); `total` is a lower bound when `total_capped` |
 | `getBlockByHeight(height)` | `GET /tachi_block` | Block with transactions |
 | `getBlock({height\|hash})` | `GET /tachi_getBlock` | Block by height or hash |
 | `getBlockHash(height)` | `GET /tachi_getBlockHash` | Block hash at a height |
