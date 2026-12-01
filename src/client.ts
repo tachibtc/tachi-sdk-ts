@@ -912,8 +912,10 @@ export class TachiClient {
    *
    * This is the `nonce` field of `/tachi_nonce`, not the deprecated
    * `next_nonce`, which daemons before tachibtc/daemon#162 report one too
-   * high. It reads committed state: to send several txs before the first
-   * commits, count up from it locally (the daemon queues up to 64 ahead).
+   * high. It reads committed state, so it still returns N while tx N is
+   * pending: to send several txs before the first commits, count up from it
+   * locally (the daemon queues up to 64 ahead) and keep those reservations,
+   * across batches and other signers for the key, until each tx commits.
    * Each tx needs its own unspent VTXOs for gas.
    *
    * @param pubKey - Sender's 32-byte x-only public key, hex.
