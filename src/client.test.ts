@@ -701,9 +701,10 @@ describe("TachiClient", () => {
     });
 
     it("listPaymentRequests passes payee, limit and offset", async () => {
-      const { client, calls } = makeClient({ payment_requests: [], total: 0 });
+      const { client, calls } = makeClient({ payment_requests: [], total: 1000, total_capped: true });
       const r = await client.listPaymentRequests({ payee: "ab", limit: 2, offset: 4 });
-      assert.equal(r.total, 0);
+      assert.equal(r.total, 1000);
+      assert.equal(r.total_capped, true);
       assert.ok(calls[0].input.endsWith("/tachi_listPaymentRequests?payee=ab&limit=2&offset=4"));
     });
 

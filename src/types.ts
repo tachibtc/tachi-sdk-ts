@@ -978,6 +978,7 @@ export interface PaymentRequest {
   status: string;
   closed_height?: number;
   paid_tx?: string;
+  /** Who paid. Anyone can pay an open request, so a payee that needs a specific payer must check this. */
   payer?: string;
   paid_amount?: number;
 }
@@ -985,5 +986,8 @@ export interface PaymentRequest {
 /** Response from /tachi_listPaymentRequests. */
 export interface ListPaymentRequestsResponse {
   payment_requests: PaymentRequest[];
+  /** The payee's request count; the daemon counts at most 1,000 (or to the end of the page, whichever is later). */
   total: number;
+  /** True when the count stopped early; `total` is then a lower bound. */
+  total_capped: boolean;
 }
