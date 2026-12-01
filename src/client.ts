@@ -564,12 +564,10 @@ export class TachiClient {
   /**
    * Transactions involving an address, newest first.
    *
-   * **This is a full-chain scan.** The daemon has no address index and walks
-   * every block, so latency grows with chain height — measured at ~17s on a
-   * ~115k-block regtest chain for an address with 2 matching transactions.
-   * Always pass `pageSize`, and page backwards with `beforeHeight` using the
-   * `next_before_height` cursor from the previous response rather than asking
-   * for an address's entire history in one call.
+   * The node indexes the heights where an address appears, so a page returns
+   * in milliseconds. For a long history, pass `pageSize` and page backwards
+   * with `beforeHeight` using the `next_before_height` cursor from the
+   * previous response.
    *
    * @param address - Taproot address or public key hex.
    * @param options.beforeHeight - Return transactions below this height (the cursor).
@@ -626,9 +624,8 @@ export class TachiClient {
   /**
    * Recent transactions across the chain, newest first.
    *
-   * Same full-chain-scan caveat as {@link getAddressTransactions} — omitting
-   * `pageSize` has been observed to exceed an 8-second timeout. Pass one, and
-   * page with the `next_before_height` cursor.
+   * Pass `pageSize` and page with the `next_before_height` cursor, as with
+   * {@link getAddressTransactions}.
    */
   async listTransactions(options?: {
     beforeHeight?: number;

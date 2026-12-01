@@ -82,10 +82,10 @@ console.log(info.result);
 | `getAddress(address)` | `GET /tachi_address` | Balance, nonce & VTXO count |
 | `getBalance(address)` | `GET /tachi_balance` | Total, available, locked & pending balance |
 | `getNonce(address)` | `GET /tachi_nonce` | Next expected nonce: sign with `nonce`. `next_nonce` is deprecated; older daemons report it one higher |
-| `getAddressTransactions(address, opts?)` | `GET /tachi_addressTransactions` | Address history, optional `type` / `afterHeight` filters (**slow — see below**) |
+| `getAddressTransactions(address, opts?)` | `GET /tachi_addressTransactions` | Address history, optional `type` / `afterHeight` filters (paged — see below) |
 | `getTransaction(hash, opts?)` | `GET /tachi_tx` | Transaction by hash, optional HAT/RIP proofs |
 | `getRawTransaction(hash)` | `GET /tachi_txRaw` | Raw transaction hex |
-| `listTransactions(opts?)` | `GET /tachi_listTransactions` | Recent transactions (**slow — see below**) |
+| `listTransactions(opts?)` | `GET /tachi_listTransactions` | Recent transactions (paged) |
 | `getMempool()` | `GET /tachi_mempool` | Pending transactions |
 | `getMempoolByAddress(address)` | `GET /tachi_mempoolByAddress` | Pending transactions for an address |
 | `decodeTransaction(tx)` | `POST /tachi_txDecode` | Decode raw hex without broadcasting |
@@ -157,11 +157,9 @@ This uses the global `WebSocket`, which Node provides natively from **v22** — 
 | `WebSocket` | `typeof WebSocket` | `globalThis.WebSocket` | Custom implementation |
 | `maxQueuedEvents` | `number` | `10000` | Buffer bound; `0` disables |
 
-### Slow endpoints
+### Paging history
 
-`getAddressTransactions()` and `listTransactions()` are **full-chain scans** — the daemon has no address index and walks every block. On a ~115k-block regtest chain, fetching an address with 2 matching transactions took ~17 seconds, and `listTransactions()` with no `pageSize` exceeded an 8-second timeout.
-
-Always pass `pageSize`, and page backwards with the `next_before_height` cursor rather than requesting a full history:
+`getAddressTransactions()` and `listTransactions()` are indexed on the node, so a page returns in milliseconds. For a long history, pass `pageSize` and page backwards with the `next_before_height` cursor:
 
 ```ts
 let cursor: number | undefined;
