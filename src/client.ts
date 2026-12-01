@@ -47,6 +47,22 @@ import type {
   EVMCallResult,
   EVMCodeResponse,
   EVMReceipt,
+  EVMPubkeyResponse,
+  EVMAccountResponse,
+  EVMStorageResponse,
+  EVMLogsFilter,
+  EVMLogsResponse,
+  TxStatusResponse,
+  WithdrawResponse,
+  DepositStatusResponse,
+  VaultResponse,
+  VaultExitsResponse,
+  ProofVerifyResponse,
+  SettlementInfoResponse,
+  TransferTx,
+  TransferCosignResponse,
+  PaymentRequest,
+  ListPaymentRequestsResponse,
 } from "./types";
 import { evmTxHex, type EVMTx } from "./evm";
 
@@ -410,12 +426,37 @@ export class TachiClient {
     user: string,
     options?: PageParams & { apiKey?: string },
   ): Promise<ListVaultsResponse> {
-    let headers: Record<string, string> | undefined;
-    if (options?.apiKey) {
-      this.assertSecureForAuth();
-      headers = { "X-Api-Key": options.apiKey };
-    }
-    return this.get("/tachi_listVaults", { user, ...pageQuery(options) }, headers);
+    return this.get("/tachi_listVaults", { user, ...pageQuery(options) }, this.authHeaders(options?.apiKey));
+  }
+
+  /** Send `apiKey` as `X-Api-Key`, refusing cleartext to a remote host. */
+  private authHeaders(apiKey?: string): Record<string, string> | undefined {
+    if (!apiKey) return undefined;
+    this.assertSecureForAuth();
+    return { "X-Api-Key": apiKey };
+  }
+
+  /**
+   * One vault by id, plus the VTXOs currently locked to it. Reconstruction
+   * params are redacted unless `apiKey` is a master or vault-scoped key.
+   *
+   * Note: `funding_txid` is in internal byte order; pass
+   * `funding_txid_display` to {@link getDepositStatus}.
+   *
+   * @param vaultId - 64-char hex vault id.
+   */
+  async getVault(vaultId: string, options?: { apiKey?: string }): Promise<VaultResponse> {
+    return this.get("/tachi_vault", { vault_id: vaultId }, this.authHeaders(options?.apiKey));
+  }
+
+  /**
+   * Which exits (cooperative / unilateral) a vault can take now, with fee
+   * estimates. Requires a master or vault-scoped API key.
+   *
+   * @throws If `baseUrl` is plain http to a non-loopback host.
+   */
+  async getVaultExits(vaultId: string, apiKey: string): Promise<VaultExitsResponse> {
+    return this.get("/tachi_vaultExits", { vault_id: vaultId }, this.authHeaders(apiKey));
   }
 
   // ── Transactions ─────────────────────────────────────────────────
@@ -527,12 +568,17 @@ export class TachiClient {
    * @param address - Taproot address or public key hex.
    * @param options.beforeHeight - Return transactions below this height (the cursor).
    * @param options.pageSize - Entries per page.
+   * @param options.afterHeight - Exclusive lower height bound.
+   * @param options.type - Only this tx type name (e.g. "transfer", "payment_request").
    */
   async getAddressTransactions(
     address: string,
-    options?: { beforeHeight?: number; pageSize?: number },
+    options?: { beforeHeight?: number; pageSize?: number; afterHeight?: number; type?: string },
   ): Promise<AddressTransactionsResponse> {
-    return this.get("/tachi_addressTransactions", { address, ...cursorQuery(options) });
+    const qs: Record<string, string> = { address, ...cursorQuery(options) };
+    if (options?.afterHeight !== undefined) qs.after_height = String(options.afterHeight);
+    if (options?.type) qs.type = options.type;
+    return this.get("/tachi_addressTransactions", qs);
   }
 
   // ── Transactions ─────────────────────────────────────────────────
@@ -618,9 +664,77 @@ export class TachiClient {
     return this.post("/tachi_txValidate", { hex: tx } satisfies TxHexRequest);
   }
 
-  /** Recommended, average, and minimum fee in satoshis. */
-  async getFeeEstimate(): Promise<FeeEstimateResponse> {
-    return this.get("/tachi_feeEstimate");
+  /**
+   * Recommended, average, and minimum fee in satoshis.
+   *
+   * @param options.type - Average over txs of this type name only.
+   * @param options.gas - Also quote `gas_fee_sat` for this many gas units.
+   */
+  async getFeeEstimate(options?: { type?: string; gas?: number }): Promise<FeeEstimateResponse> {
+    const qs: Record<string, string> = {};
+    if (options?.type) qs.type = options.type;
+    if (options?.gas !== undefined) qs.gas = String(options.gas);
+    return this.get("/tachi_feeEstimate", qs);
+  }
+
+  /** Finality of a transaction: not_found → mempool → committed → epoch_closed → l1_anchored (or failed). */
+  async getTxStatus(hash: string): Promise<TxStatusResponse> {
+    return this.get("/tachi_txStatus", { hash });
+  }
+
+  /** L1 payout record of a committed TxWithdraw. Rejects (404) if there is none. */
+  async getWithdraw(txHash: string): Promise<WithdrawResponse> {
+    return this.get("/tachi_withdraw", { tx_hash: txHash });
+  }
+
+  /**
+   * Whether an L1 outpoint can be claimed by a TxDeposit.
+   *
+   * @param txid - L1 txid in display byte order.
+   */
+  async getDepositStatus(txid: string, vout: number): Promise<DepositStatusResponse> {
+    return this.get("/tachi_depositStatus", { txid, vout: String(vout) });
+  }
+
+  /**
+   * Verify a RIP proof against this node's epoch roots. The root is the
+   * node's own record, so cross-check another node for high-value decisions.
+   * Resolves with `valid: false` for a bad proof.
+   *
+   * @param rip - The `rip` object exactly as {@link getTransaction} with `rip: true` returned it.
+   */
+  async verifyProof(rip: unknown): Promise<ProofVerifyResponse> {
+    return this.post("/tachi_proofVerify", { rip });
+  }
+
+  /** L1 settlement address, latest anchored epoch, lag, and anchor budget. */
+  async getSettlementInfo(): Promise<SettlementInfoResponse> {
+    return this.get("/tachi_settlementInfo");
+  }
+
+  // ── Payment requests ─────────────────────────────────────────────
+
+  /** A payment request by id (the hash of its payment_request tx). */
+  async getPaymentRequest(id: string): Promise<PaymentRequest> {
+    return this.get("/tachi_paymentRequest", { id });
+  }
+
+  /**
+   * Payment requests opened by a payee, oldest first.
+   *
+   * @param params.payee - Pubkey hex or taproot address.
+   * @param params.limit - Page size (default 50, max 500).
+   * @param params.offset - Requests to skip.
+   */
+  async listPaymentRequests(params: {
+    payee: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<ListPaymentRequestsResponse> {
+    const qs: Record<string, string> = { payee: params.payee };
+    if (params.limit !== undefined) qs.limit = String(params.limit);
+    if (params.offset !== undefined) qs.offset = String(params.offset);
+    return this.get("/tachi_listPaymentRequests", qs);
   }
 
   // ── Blocks ───────────────────────────────────────────────────────
@@ -755,6 +869,39 @@ export class TachiClient {
   }
 
   /**
+   * The pubkey and P2TR address an EVM address derives from. Rejects (404)
+   * for addresses the chain has no key for, e.g. contracts.
+   */
+  async getEvmPubkey(address: string): Promise<EVMPubkeyResponse> {
+    return this.get("/tachi_evmPubkey", { address });
+  }
+
+  /** Nonce and contract info of an EVM account (0x address, or a pubkey hex). */
+  async getEvmAccount(address: string): Promise<EVMAccountResponse> {
+    return this.get("/tachi_evmAccount", { address });
+  }
+
+  /** One 32-byte storage slot of a contract. */
+  async getEvmStorage(address: string, slot: string): Promise<EVMStorageResponse> {
+    return this.get("/tachi_evmStorage", { address, slot });
+  }
+
+  /**
+   * Logs from committed SatVM txs in a height range (at most 2,000 blocks),
+   * like `eth_getLogs`. If `truncated`, resume from `scanned_to + 1`.
+   */
+  async getEvmLogs(filter: EVMLogsFilter): Promise<EVMLogsResponse> {
+    const qs: Record<string, string> = { from_height: String(filter.fromHeight) };
+    if (filter.toHeight !== undefined) qs.to_height = String(filter.toHeight);
+    if (filter.address) qs.address = filter.address;
+    for (const k of ["topic0", "topic1", "topic2", "topic3"] as const) {
+      const t = filter[k];
+      if (t) qs[k] = t;
+    }
+    return this.get("/tachi_evmLogs", qs);
+  }
+
+  /**
    * The nonce the sender's next EVM transaction must use.
    *
    * This is the `nonce` field of `/tachi_nonce`, not `next_nonce`: the daemon
@@ -813,6 +960,14 @@ export class TachiClient {
    */
   async signTransaction(refund: RefundTx): Promise<SignTransactionResponse> {
     return this.post("/tachi_signTransaction", refund);
+  }
+
+  /**
+   * Ask the quorum to co-sign a cooperative vault transfer. Same shape as
+   * {@link signTransaction}; gated by the `vault_close` feature on signet.
+   */
+  async signTransfer(transfer: TransferTx): Promise<TransferCosignResponse> {
+    return this.post("/tachi_signTransfer", transfer);
   }
 
   // ── Real-time events ─────────────────────────────────────────────

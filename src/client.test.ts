@@ -594,6 +594,137 @@ describe("TachiClient", () => {
     });
   });
 
+  describe("daemon r14 endpoints", () => {
+    it("getTxStatus passes hash", async () => {
+      const { client, calls } = makeClient({ tx_hash: "ab", finality: "l1_anchored", height: 9 });
+      const r = await client.getTxStatus("ab");
+      assert.equal(r.finality, "l1_anchored");
+      assert.ok(calls[0].input.endsWith("/tachi_txStatus?hash=ab"));
+    });
+
+    it("getWithdraw passes tx_hash", async () => {
+      const { client, calls } = makeClient({ tx_hash: "ab", status: "pending", amount_sat: 5 });
+      const r = await client.getWithdraw("ab");
+      assert.equal(r.status, "pending");
+      assert.ok(calls[0].input.endsWith("/tachi_withdraw?tx_hash=ab"));
+    });
+
+    it("getDepositStatus passes txid and vout", async () => {
+      const { client, calls } = makeClient({ txid: "ab", vout: 1, status: "claimable" });
+      const r = await client.getDepositStatus("ab", 1);
+      assert.equal(r.status, "claimable");
+      assert.ok(calls[0].input.endsWith("/tachi_depositStatus?txid=ab&vout=1"));
+    });
+
+    it("getVault passes vault_id and an optional api key", async () => {
+      const { client, calls } = makeClient({ vault_id: "ab", locked_sat: 7 });
+      const r = await client.getVault("ab", { apiKey: "secret" });
+      assert.equal(r.locked_sat, 7);
+      assert.ok(calls[0].input.endsWith("/tachi_vault?vault_id=ab"));
+      assert.deepEqual(calls[0].init?.headers, { "X-Api-Key": "secret" });
+    });
+
+    it("getVaultExits sends the api key and refuses cleartext", async () => {
+      const { client, calls } = makeClient({ vault_id: "ab", cooperative: { available: true } });
+      const r = await client.getVaultExits("ab", "secret");
+      assert.equal(r.cooperative.available, true);
+      assert.ok(calls[0].input.endsWith("/tachi_vaultExits?vault_id=ab"));
+      assert.deepEqual(calls[0].init?.headers, { "X-Api-Key": "secret" });
+
+      const mock = createMockFetch({});
+      const insecure = new TachiClient({ baseUrl: "http://example.com", fetch: mock.fn });
+      await assert.rejects(() => insecure.getVaultExits("ab", "secret"), /Refusing to send an API key/);
+      assert.equal(mock.calls.length, 0);
+    });
+
+    it("verifyProof posts { rip }", async () => {
+      const { client, calls } = makeClient({ valid: true, vtxo_id: "ab" });
+      const r = await client.verifyProof({ vtxo_id: "ab" });
+      assert.equal(r.valid, true);
+      assert.ok(calls[0].input.endsWith("/tachi_proofVerify"));
+      assert.equal(calls[0].init?.method, "POST");
+      assert.deepEqual(JSON.parse(calls[0].init?.body as string), { rip: { vtxo_id: "ab" } });
+    });
+
+    it("getSettlementInfo calls GET /tachi_settlementInfo", async () => {
+      const { client, calls } = makeClient({ address: "bcrt1p", lag_epochs: 3, height: 9 });
+      const r = await client.getSettlementInfo();
+      assert.equal(r.lag_epochs, 3);
+      assert.ok(calls[0].input.endsWith("/tachi_settlementInfo"));
+    });
+
+    it("getEvmLogs maps the filter onto the query string", async () => {
+      const { client, calls } = makeClient({ logs: [], scanned_to: 20, truncated: false });
+      const r = await client.getEvmLogs({ fromHeight: 10, toHeight: 20, address: "0xaa", topic0: "0xdd", topic2: "0xee" });
+      assert.equal(r.scanned_to, 20);
+      const u = calls[0].input;
+      assert.ok(u.includes("/tachi_evmLogs?from_height=10&to_height=20&address=0xaa"), u);
+      assert.ok(u.includes("topic0=0xdd") && u.includes("topic2=0xee"));
+      assert.ok(!u.includes("topic1") && !u.includes("topic3"));
+    });
+
+    it("getEvmPubkey passes address", async () => {
+      const { client, calls } = makeClient({ address: "0xaa", pubkey: "ab", bitcoin_address: "bcrt1p" });
+      const r = await client.getEvmPubkey("0xaa");
+      assert.equal(r.bitcoin_address, "bcrt1p");
+      assert.ok(calls[0].input.endsWith("/tachi_evmPubkey?address=0xaa"));
+    });
+
+    it("getEvmAccount passes address", async () => {
+      const { client, calls } = makeClient({ address: "0xaa", nonce: 5, is_contract: false, code_size: 0 });
+      const r = await client.getEvmAccount("0xaa");
+      assert.equal(r.nonce, 5);
+      assert.ok(calls[0].input.endsWith("/tachi_evmAccount?address=0xaa"));
+    });
+
+    it("getEvmStorage passes address and slot", async () => {
+      const { client, calls } = makeClient({ address: "0xaa", slot: "0x2", value: "0x1" });
+      const r = await client.getEvmStorage("0xaa", "0x2");
+      assert.equal(r.value, "0x1");
+      assert.ok(calls[0].input.endsWith("/tachi_evmStorage?address=0xaa&slot=0x2"));
+    });
+
+    it("signTransfer posts the transfer as the body", async () => {
+      const transfer = { version: 2, locktime: 0, inputs: [], outputs: [], userSig: "ab" };
+      const { client, calls } = makeClient({ transfer, signatures: 3 });
+      const r = await client.signTransfer(transfer);
+      assert.equal(r.signatures, 3);
+      assert.ok(calls[0].input.endsWith("/tachi_signTransfer"));
+      assert.deepEqual(JSON.parse(calls[0].init?.body as string), transfer);
+    });
+
+    it("getPaymentRequest passes id", async () => {
+      const { client, calls } = makeClient({ request_id: "ab", status: "paid", amount: 400 });
+      const r = await client.getPaymentRequest("ab");
+      assert.equal(r.status, "paid");
+      assert.ok(calls[0].input.endsWith("/tachi_paymentRequest?id=ab"));
+    });
+
+    it("listPaymentRequests passes payee, limit and offset", async () => {
+      const { client, calls } = makeClient({ payment_requests: [], total: 0 });
+      const r = await client.listPaymentRequests({ payee: "ab", limit: 2, offset: 4 });
+      assert.equal(r.total, 0);
+      assert.ok(calls[0].input.endsWith("/tachi_listPaymentRequests?payee=ab&limit=2&offset=4"));
+    });
+
+    it("getFeeEstimate passes optional type and gas", async () => {
+      const { client, calls } = makeClient({ recommended_fee_sat: 1, gas_fee_sat: 21 });
+      await client.getFeeEstimate({ type: "evm_call", gas: 21000 });
+      assert.ok(calls[0].input.endsWith("/tachi_feeEstimate?type=evm_call&gas=21000"));
+
+      const b = makeClient({});
+      await b.client.getFeeEstimate();
+      assert.ok(b.calls[0].input.endsWith("/tachi_feeEstimate"));
+    });
+
+    it("getAddressTransactions passes optional type and after_height", async () => {
+      const { client, calls } = makeClient({ transactions: [] });
+      await client.getAddressTransactions("ab", { afterHeight: 100, type: "payment_request" });
+      assert.ok(calls[0].input.includes("after_height=100"));
+      assert.ok(calls[0].input.includes("type=payment_request"));
+    });
+  });
+
   describe("watch", () => {
     /** Minimal scriptable WebSocket stand-in. */
     function fakeSocket(frames: unknown[], opts?: { closeAfter?: boolean; error?: boolean }) {
