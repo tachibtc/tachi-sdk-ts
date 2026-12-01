@@ -717,13 +717,17 @@ export class TachiClient {
 
   // ── Payment requests ─────────────────────────────────────────────
 
-  /** A payment request by id (the hash of its payment_request tx). */
+  /**
+   * A payment request by id (the hash of its payment_request tx). Anyone can
+   * pay an open request; check `payer` if it must be a specific payer.
+   */
   async getPaymentRequest(id: string): Promise<PaymentRequest> {
     return this.get("/tachi_paymentRequest", { id });
   }
 
   /**
-   * Payment requests opened by a payee, oldest first.
+   * Payment requests opened by a payee, oldest first. `total` is a lower
+   * bound when `total_capped` is true.
    *
    * @param params.payee - Pubkey hex or taproot address.
    * @param params.limit - Page size (default 50, max 500).
