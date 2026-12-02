@@ -81,11 +81,11 @@ console.log(info.result);
 | `bitcoinRPC(request)` | `POST /` | Bitcoin JSON-RPC proxy |
 | `getAddress(address)` | `GET /tachi_address` | Balance, nonce & VTXO count |
 | `getBalance(address)` | `GET /tachi_balance` | Total, available, locked & pending balance |
-| `getNonce(address)` | `GET /tachi_nonce` | Current transaction nonce |
-| `getAddressTransactions(address, opts?)` | `GET /tachi_addressTransactions` | Address history, optional `type` / `afterHeight` filters (**slow — see below**) |
+| `getNonce(address)` | `GET /tachi_nonce` | Next expected nonce: sign with `nonce`. `next_nonce` is deprecated; older daemons report it one higher |
+| `getAddressTransactions(address, opts?)` | `GET /tachi_addressTransactions` | Address history, optional `type` / `afterHeight` filters (paged — see below) |
 | `getTransaction(hash, opts?)` | `GET /tachi_tx` | Transaction by hash, optional HAT/RIP proofs |
 | `getRawTransaction(hash)` | `GET /tachi_txRaw` | Raw transaction hex |
-| `listTransactions(opts?)` | `GET /tachi_listTransactions` | Recent transactions (**slow — see below**) |
+| `listTransactions(opts?)` | `GET /tachi_listTransactions` | Recent transactions (paged) |
 | `getMempool()` | `GET /tachi_mempool` | Pending transactions |
 | `getMempoolByAddress(address)` | `GET /tachi_mempoolByAddress` | Pending transactions for an address |
 | `decodeTransaction(tx)` | `POST /tachi_txDecode` | Decode raw hex without broadcasting |
@@ -157,11 +157,9 @@ This uses the global `WebSocket`, which Node provides natively from **v22** — 
 | `WebSocket` | `typeof WebSocket` | `globalThis.WebSocket` | Custom implementation |
 | `maxQueuedEvents` | `number` | `10000` | Buffer bound; `0` disables |
 
-### Slow endpoints
+### Paging history
 
-`getAddressTransactions()` and `listTransactions()` are **full-chain scans** — the daemon has no address index and walks every block. On a ~115k-block regtest chain, fetching an address with 2 matching transactions took ~17 seconds, and `listTransactions()` with no `pageSize` exceeded an 8-second timeout.
-
-Always pass `pageSize`, and page backwards with the `next_before_height` cursor rather than requesting a full history:
+`getAddressTransactions()` and `listTransactions()` are indexed on the node, so a page returns in milliseconds. For a long history, pass `pageSize` and page backwards with the `next_before_height` cursor:
 
 ```ts
 let cursor: number | undefined;
@@ -220,7 +218,9 @@ Things to know:
 
 - **Status 0 still costs you.** A reverted or out-of-gas transaction still applied: its inputs were spent, its gas was charged and its nonce was used. Always check the receipt's `status`, not just the broadcast result code. A failed deploy still reports a `contract_address`.
 - **The refund VTXO is not in `outputs`.** It sits at the output index right after your outputs. `refundVtxoId(signed)` gives its ID. It only exists if some gas went unused.
-- **Use `getEvmNonce`.** It returns the nonce to sign with. The raw `/tachi_nonce` response also has a `next_nonce` field, which is one higher, so don't sign with that.
+- **Use `getEvmNonce`.** It returns the nonce to sign with. The raw `/tachi_nonce` response also has a deprecated `next_nonce` field. Daemons before tachibtc/daemon#162 report it one higher, so don't sign with that.
+- **Sending several at once.** The daemon admits a nonce up to 64 past the next expected one, so you can broadcast nonce N+1 before N commits: count up from `getEvmNonce` locally. `getEvmNonce` reads committed state, so it still returns N while N is pending: keep track of the nonces you've handed out, across batches and across anything else signing for the same key, until each one commits, or two transactions end up with the same nonce and only one lands. Pay each transaction's gas from different VTXOs, because an input already pending in the mempool is rejected. A block still applies them in exact nonce order.
+- **Only EVM transactions are nonce-checked.** Transfers, payment requests and vault transactions sign a nonce too, but the daemon never checks it. Spending their VTXO inputs is what stops a replay.
 - **No native BTC in contracts yet.** Every balance reads zero, and any call or deploy that sends value fails. Tokens like ERC-20 keep their balances in contract storage, so they work fine.
 - The EVM chain ID is `EVM_CHAIN_ID` (`0x54434849`). Use it in EIP-712 domains.
 

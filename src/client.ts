@@ -550,7 +550,13 @@ export class TachiClient {
     return this.get("/tachi_balance", { address });
   }
 
-  /** Current transaction nonce for an address. */
+  /**
+   * `{address, nonce, next_nonce}` for an address. `nonce` is the next
+   * expected nonce: the one its next EVM tx must carry. `next_nonce` is a
+   * deprecated alias (one too high on daemons before tachibtc/daemon#162).
+   * Only EVM txs are nonce-checked; other tx types sign a nonce the daemon
+   * never checks, since spending their VTXOs blocks replays.
+   */
   async getNonce(address: string): Promise<Record<string, unknown>> {
     return this.get("/tachi_nonce", { address });
   }
@@ -558,12 +564,10 @@ export class TachiClient {
   /**
    * Transactions involving an address, newest first.
    *
-   * **This is a full-chain scan.** The daemon has no address index and walks
-   * every block, so latency grows with chain height — measured at ~17s on a
-   * ~115k-block regtest chain for an address with 2 matching transactions.
-   * Always pass `pageSize`, and page backwards with `beforeHeight` using the
-   * `next_before_height` cursor from the previous response rather than asking
-   * for an address's entire history in one call.
+   * The node indexes the heights where an address appears, so a page returns
+   * in milliseconds. For a long history, pass `pageSize` and page backwards
+   * with `beforeHeight` using the `next_before_height` cursor from the
+   * previous response.
    *
    * @param address - Taproot address or public key hex.
    * @param options.beforeHeight - Return transactions below this height (the cursor).
@@ -620,9 +624,8 @@ export class TachiClient {
   /**
    * Recent transactions across the chain, newest first.
    *
-   * Same full-chain-scan caveat as {@link getAddressTransactions} — omitting
-   * `pageSize` has been observed to exceed an 8-second timeout. Pass one, and
-   * page with the `next_before_height` cursor.
+   * Pass `pageSize` and page with the `next_before_height` cursor, as with
+   * {@link getAddressTransactions}.
    */
   async listTransactions(options?: {
     beforeHeight?: number;
@@ -908,9 +911,13 @@ export class TachiClient {
   /**
    * The nonce the sender's next EVM transaction must use.
    *
-   * This is the `nonce` field of `/tachi_nonce`, not `next_nonce`: the daemon
-   * stores the next expected nonce, so `next_nonce` is one too high for
-   * signing.
+   * This is the `nonce` field of `/tachi_nonce`, not the deprecated
+   * `next_nonce`, which daemons before tachibtc/daemon#162 report one too
+   * high. It reads committed state, so it still returns N while tx N is
+   * pending: to send several txs before the first commits, count up from it
+   * locally (the daemon queues up to 64 ahead) and keep those reservations,
+   * across batches and other signers for the key, until each tx commits.
+   * Each tx needs its own unspent VTXOs for gas.
    *
    * @param pubKey - Sender's 32-byte x-only public key, hex.
    */
