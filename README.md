@@ -73,22 +73,31 @@ console.log(info.result);
 | `getAddressVtxos(address, includeSpent?)` | `GET /tachi_addressVtxos` | VTXOs owned by an address/pubkey |
 | `getLockedVtxos(vault)` | `GET /tachi_vtxoLocked` | VTXOs locked to a vault |
 | `listVaults(user, options?)` | `GET /tachi_listVaults` | Paginated list of a user's vaults |
+| `getVault(vaultId, opts?)` | `GET /tachi_vault` | One vault plus its locked balance |
+| `getVaultExits(vaultId, apiKey)` | `GET /tachi_vaultExits` | Usable exit paths and fee estimates (API key required) |
 | `broadcastTxAsync(tx)` | `POST /tachi_txBroadcastAsync` | Broadcast tx (fire & forget) |
 | `broadcastTxSync(tx)` | `POST /tachi_txBroadcastSync` | Broadcast tx (wait for CheckTx) |
 | `query(params)` | `GET /tachi_query` | ABCI query |
 | `bitcoinRPC(request)` | `POST /` | Bitcoin JSON-RPC proxy |
 | `getAddress(address)` | `GET /tachi_address` | Balance, nonce & VTXO count |
-| `getBalance(address)` | `GET /tachi_balance` | Spendable balance |
-| `getNonce(address)` | `GET /tachi_nonce` | Current transaction nonce |
-| `getAddressTransactions(address, opts?)` | `GET /tachi_addressTransactions` | Address history (**slow — see below**) |
+| `getBalance(address)` | `GET /tachi_balance` | Total, available, locked & pending balance |
+| `getNonce(address)` | `GET /tachi_nonce` | Next expected nonce: sign with `nonce`. `next_nonce` is deprecated; older daemons report it one higher |
+| `getAddressTransactions(address, opts?)` | `GET /tachi_addressTransactions` | Address history, optional `type` / `afterHeight` filters (paged — see below) |
 | `getTransaction(hash, opts?)` | `GET /tachi_tx` | Transaction by hash, optional HAT/RIP proofs |
 | `getRawTransaction(hash)` | `GET /tachi_txRaw` | Raw transaction hex |
-| `listTransactions(opts?)` | `GET /tachi_listTransactions` | Recent transactions (**slow — see below**) |
+| `listTransactions(opts?)` | `GET /tachi_listTransactions` | Recent transactions (paged) |
 | `getMempool()` | `GET /tachi_mempool` | Pending transactions |
 | `getMempoolByAddress(address)` | `GET /tachi_mempoolByAddress` | Pending transactions for an address |
 | `decodeTransaction(tx)` | `POST /tachi_txDecode` | Decode raw hex without broadcasting |
 | `validateTransaction(tx)` | `POST /tachi_txValidate` | Validate raw hex without broadcasting |
-| `getFeeEstimate()` | `GET /tachi_feeEstimate` | Recommended / avg / min fee |
+| `getFeeEstimate(opts?)` | `GET /tachi_feeEstimate` | Recommended / avg / min fee, optionally per `type` and for `gas` units |
+| `getTxStatus(hash)` | `GET /tachi_txStatus` | Finality: mempool → committed → epoch_closed → l1_anchored |
+| `getWithdraw(txHash)` | `GET /tachi_withdraw` | L1 payout record of a TxWithdraw |
+| `getDepositStatus(txid, vout)` | `GET /tachi_depositStatus` | Whether an L1 outpoint can be deposited |
+| `verifyProof(rip)` | `POST /tachi_proofVerify` | Verify a RIP proof against this node's epoch roots |
+| `getSettlementInfo()` | `GET /tachi_settlementInfo` | L1 settlement address, lag & anchor budget |
+| `getPaymentRequest(id)` | `GET /tachi_paymentRequest` | One on-chain payment request |
+| `listPaymentRequests(params)` | `GET /tachi_listPaymentRequests` | A payee's payment requests (`limit` / `offset`); `total` is a lower bound when `total_capped` |
 | `getBlockByHeight(height)` | `GET /tachi_block` | Block with transactions |
 | `getBlock({height\|hash})` | `GET /tachi_getBlock` | Block by height or hash |
 | `getBlockHash(height)` | `GET /tachi_getBlockHash` | Block hash at a height |
@@ -99,22 +108,27 @@ console.log(info.result);
 | `getStats()` | `GET /tachi_stats` | Chain-wide counters |
 | `getSupply()` | `GET /tachi_supply` | Total supply & VTXO count |
 | `search(q)` | `GET /tachi_search` | Resolve height/hash/address/VTXO |
-| `getNodeInfo()` | `GET /tachi_nodeInfo` | Node identity & sync status |
+| `getNodeInfo()` | `GET /tachi_nodeInfo` | Node identity, sync status, feature activations & EVM chain id |
 | `getConsensusState()` | `GET /tachi_consensusState` | CometBFT consensus dump |
 | `getValidatorsPower()` | `GET /tachi_validatorsPower` | Voting power distribution |
 | `getWatchtowerStatus()` | `GET /tachi_watchtower/status` | Watchtower mode & scan progress |
 | `getWatchtowerReceipts(opts?)` | `GET /tachi_watchtower/receipts` | Observed L1 vault spends |
 | `signTransaction(refund)` | `POST /tachi_signTransaction` | Quorum co-sign a vault refund |
+| `signTransfer(transfer)` | `POST /tachi_signTransfer` | Quorum co-sign a cooperative vault transfer |
 | `evmCall(request)` | `POST /tachi_evmCall` | Read-only EVM call, or deploy gas estimate |
 | `getEvmCode(address)` | `GET /tachi_evmCode` | Runtime code at an EVM address |
 | `getEvmReceipt(hash)` | `GET /tachi_evmReceipt` | Receipt of a deploy or call |
+| `getEvmLogs(filter)` | `GET /tachi_evmLogs` | Event logs by height range, address & topics (`eth_getLogs`) |
+| `getEvmPubkey(address)` | `GET /tachi_evmPubkey` | Pubkey and P2TR address an EVM address derives from |
+| `getEvmAccount(address)` | `GET /tachi_evmAccount` | EVM nonce and contract info |
+| `getEvmStorage(address, slot)` | `GET /tachi_evmStorage` | One contract storage slot |
 | `getEvmNonce(pubKey)` | `GET /tachi_nonce` | Nonce to sign the next EVM tx with |
 | `sendEvmTx(tx)` | `POST /tachi_txBroadcastSync` | Broadcast a signed EVM tx |
 | `watch(filters, opts?)` | `WS /tachi_ws` | Live event stream |
 
 > **Note:** every endpoint except `/health` and the Bitcoin RPC proxy is namespaced under `tachi_`. SDK versions before 0.2.0 used unprefixed paths and will 404 against current daemons.
 
-This covers all 50 daemon routes except `POST /tachi_validators/register`, which is documented below.
+This covers every daemon route except `POST /tachi_validators/register` (documented below) and `GET /health/chain`.
 
 ### Live events
 
@@ -143,11 +157,9 @@ This uses the global `WebSocket`, which Node provides natively from **v22** — 
 | `WebSocket` | `typeof WebSocket` | `globalThis.WebSocket` | Custom implementation |
 | `maxQueuedEvents` | `number` | `10000` | Buffer bound; `0` disables |
 
-### Slow endpoints
+### Paging history
 
-`getAddressTransactions()` and `listTransactions()` are **full-chain scans** — the daemon has no address index and walks every block. On a ~115k-block regtest chain, fetching an address with 2 matching transactions took ~17 seconds, and `listTransactions()` with no `pageSize` exceeded an 8-second timeout.
-
-Always pass `pageSize`, and page backwards with the `next_before_height` cursor rather than requesting a full history:
+`getAddressTransactions()` and `listTransactions()` are indexed on the node, so a page returns in milliseconds. For a long history, pass `pageSize` and page backwards with the `next_before_height` cursor:
 
 ```ts
 let cursor: number | undefined;
@@ -178,6 +190,7 @@ const me = evmAddressFromPubKey(pubKey); // your msg.sender
 
 // 1. Size the gas: simulate the deploy and add headroom.
 const sim = await client.evmCall({ from: me, data: initCode });
+if (sim.status !== 1) throw new Error(sim.error ?? "init code reverted");
 const gasLimit = BigInt(Math.ceil(sim.gas_used * 1.2));
 
 // 2. Build, sign and send. Inputs must cover the outputs plus maxGasFeeSats.
@@ -188,10 +201,24 @@ const deploy = buildDeployTx({
 });
 console.log("sets aside", maxGasFeeSats(deploy), "sats for gas");
 const signed = await signEVMTx(deploy, signer);
-await client.sendEvmTx(signed);
+const sent = await client.sendEvmTx(signed);
+const check = sent.result as { code: number; log: string };
+if (check.code !== 0) throw new Error(`CheckTx rejected: ${check.log}`);
 
-// 3. Once it is in a block, read the receipt.
-const receipt = await client.getEvmReceipt(await evmTxHash(signed));
+// 3. Wait for it to land in a block. Until then getEvmReceipt rejects with
+// "no evm receipt for tx"; any other error is final.
+const hash = await evmTxHash(signed);
+let receipt;
+for (let tries = 0; ; tries++) {
+  try {
+    receipt = await client.getEvmReceipt(hash);
+    break;
+  } catch (err) {
+    const pending = err instanceof Error && err.message.includes("no evm receipt for tx");
+    if (!pending || tries >= 30) throw err;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
 if (receipt.status !== 1) throw new Error(receipt.error);
 const token = receipt.contract_address; // also contractAddress(me, nonce)
 
@@ -206,7 +233,9 @@ Things to know:
 
 - **Status 0 still costs you.** A reverted or out-of-gas transaction still applied: its inputs were spent, its gas was charged and its nonce was used. Always check the receipt's `status`, not just the broadcast result code. A failed deploy still reports a `contract_address`.
 - **The refund VTXO is not in `outputs`.** It sits at the output index right after your outputs. `refundVtxoId(signed)` gives its ID. It only exists if some gas went unused.
-- **Use `getEvmNonce`.** It returns the nonce to sign with. The raw `/tachi_nonce` response also has a `next_nonce` field, which is one higher, so don't sign with that.
+- **Use `getEvmNonce`.** It returns the nonce to sign with. The raw `/tachi_nonce` response also has a deprecated `next_nonce` field. Daemons before tachibtc/daemon#162 report it one higher, so don't sign with that.
+- **Sending several at once.** The daemon admits a nonce up to 64 past the next expected one, so you can broadcast nonce N+1 before N commits: count up from `getEvmNonce` locally. The cap is lower than that range: a node holds at most 16 of a sender's transactions waiting past the next expected nonce (1,024 across all senders), so keep at most 17 in flight, counting the next expected one. One more is rejected with code 9, `queued nonce limit reached`: broadcast any earlier nonce you skipped, wait for some to commit, then send it again. `getEvmNonce` reads committed state, so it still returns N while N is pending: keep track of the nonces you've handed out, across batches and across anything else signing for the same key, until each one commits, or two transactions end up with the same nonce and only one lands. Pay each transaction's gas from different VTXOs, because an input already pending in the mempool is rejected. A block still applies them in exact nonce order.
+- **Only EVM transactions are nonce-checked.** Transfers, payment requests and vault transactions sign a nonce too, but the daemon never checks it. Spending their VTXO inputs is what stops a replay.
 - **No native BTC in contracts yet.** Every balance reads zero, and any call or deploy that sends value fails. Tokens like ERC-20 keep their balances in contract storage, so they work fine.
 - The EVM chain ID is `EVM_CHAIN_ID` (`0x54434849`). Use it in EIP-712 domains.
 
