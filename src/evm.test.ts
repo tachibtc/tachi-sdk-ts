@@ -16,6 +16,7 @@ import {
   maxGasFeeSats,
   refundVtxoId,
   signEVMTx,
+  vtxoId,
   type EVMTx,
 } from "./evm";
 
@@ -85,6 +86,37 @@ describe("EVM transactions match the daemon", () => {
     // Ends with GasLimit and GasPrice, no address or length after them.
     assert.ok(bytesToHex(encodeEVMTx(tx)).endsWith("0000000000061a80" + "00000000000003e8"));
   });
+
+  it("later edits to the unsigned tx do not change the signed one", async () => {
+    const tx = deployTx();
+    const signed = await signEVMTx(tx, vectorSigner(DEPLOY));
+    tx.inputs[0].fill(0);
+    tx.outputs[0].owner.fill(0);
+    tx.pubKey.fill(0);
+    tx.data.fill(0);
+    assert.equal(evmTxHex(signed), DEPLOY.hex);
+  });
+
+  it("rejects a nonce outside uint64", () => {
+    assert.throws(() => encodeEVMTx({ ...deployTx(), nonce: 1n << 64n }), /uint64/);
+    assert.throws(() => encodeEVMTx({ ...deployTx(), nonce: -1n }), /uint64/);
+  });
+
+  it("rejects a signature that is not 64 bytes", () => {
+    assert.throws(() => evmTxHex({ ...deployTx(), signature: new Uint8Array(0) }), /64-byte/);
+  });
+
+  it("rejects an output index outside uint32", async () => {
+    const signed = await signEVMTx(deployTx(), vectorSigner(DEPLOY));
+    await assert.rejects(vtxoId(signed, 2 ** 32), /uint32/);
+    await assert.rejects(vtxoId(signed, -1), /uint32/);
+    await assert.rejects(vtxoId(signed, 0.5), /uint32/);
+  });
+
+  it("encodes a tx with the most inputs the daemon allows", () => {
+    const tx: EVMTx = { ...deployTx(), inputs: Array.from({ length: 65_535 }, () => new Uint8Array(32)) };
+    assert.ok(encodeEVMTx(tx).length > 65_535 * 32);
+  });
 });
 
 describe("EVM addresses", () => {
@@ -94,7 +126,7 @@ describe("EVM addresses", () => {
     // Crosses the 136-byte block boundary.
     assert.equal(
       bytesToHex(keccak256(new Uint8Array(200).fill(0x61))),
-      bytesToHex(keccak256(new TextEncoder().encode("a".repeat(200)))),
+      "96ea54061def936c4be90b518992fdc6f12f535068a256229aca54267b4d084d",
     );
   });
 
@@ -109,6 +141,7 @@ describe("EVM addresses", () => {
   it("rejects keys that are not on the curve or the wrong size", () => {
     assert.throws(() => evmAddressFromPubKey("00".repeat(32)), /not on secp256k1/);
     assert.throws(() => evmAddressFromPubKey("00".repeat(31)), /want 32/);
+    assert.throws(() => evmAddressFromPubKey("04" + "00".repeat(64)), /not on secp256k1/);
   });
 
   it("derives contract addresses like CREATE", () => {
@@ -179,6 +212,12 @@ describe("TachiClient EVM methods", () => {
     await c.getEvmReceipt(DEPLOY.hash);
     assert.ok(calls[0].input.includes("/tachi_evmCode?address=0xc0ffee"));
     assert.ok(calls[1].input.includes(`/tachi_evmReceipt?hash=${DEPLOY.hash}`));
+  });
+
+  it("getEvmReceipt returns the receipt body", async () => {
+    const receipt = { status: 1, gas_used: 2400, logs: [] };
+    const { c } = client(receipt);
+    assert.deepEqual(await c.getEvmReceipt(DEPLOY.hash), receipt);
   });
 
   it("getEvmNonce returns the nonce to sign with, not next_nonce", async () => {
