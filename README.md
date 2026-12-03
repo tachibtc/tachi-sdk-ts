@@ -205,7 +205,8 @@ const sent = await client.sendEvmTx(signed);
 const check = sent.result as { code: number; log: string };
 if (check.code !== 0) throw new Error(`CheckTx rejected: ${check.log}`);
 
-// 3. Wait for it to land in a block: getEvmReceipt rejects until then.
+// 3. Wait for it to land in a block. Until then getEvmReceipt rejects with
+// "no evm receipt for tx"; any other error is final.
 const hash = await evmTxHash(signed);
 let receipt;
 for (let tries = 0; ; tries++) {
@@ -213,7 +214,8 @@ for (let tries = 0; ; tries++) {
     receipt = await client.getEvmReceipt(hash);
     break;
   } catch (err) {
-    if (tries >= 30) throw err;
+    const pending = err instanceof Error && err.message.includes("no evm receipt for tx");
+    if (!pending || tries >= 30) throw err;
     await new Promise((r) => setTimeout(r, 1000));
   }
 }
