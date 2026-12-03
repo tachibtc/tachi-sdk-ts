@@ -174,6 +174,7 @@ export function maxGasFeeSats(tx: Pick<EVMTx, "gasLimit" | "gasPrice">): bigint 
  * hashes it.
  */
 export function encodeEVMTx(tx: EVMTx, forSigning = false): Uint8Array {
+  if (tx.nonce < 0n || tx.nonce > MAX_U64) throw new Error("nonce must be a uint64");
   const w = new Writer();
   w.u8(TX_VERSION).u8(tx.type).u16(tx.inputs.length);
   for (const id of tx.inputs) {
@@ -209,16 +210,27 @@ export async function evmSigHash(tx: EVMTx): Promise<Uint8Array> {
 
 /** Returns a copy of `tx` signed with `signer`. */
 export async function signEVMTx(tx: EVMTx, signer: EVMSigner): Promise<EVMTx> {
-  const signature = await signer(await evmSigHash(tx));
+  // Copy the arrays and buffers, so later edits to `tx` cannot change the
+  // bytes the signature covers.
+  const snapshot: EVMTx = {
+    ...tx,
+    inputs: tx.inputs.map((id) => Uint8Array.from(id)),
+    outputs: tx.outputs.map((out) => ({ owner: Uint8Array.from(out.owner), amount: out.amount })),
+    pubKey: Uint8Array.from(tx.pubKey),
+    to: Uint8Array.from(tx.to),
+    data: Uint8Array.from(tx.data),
+  };
+  const signature = await signer(await evmSigHash(snapshot));
   if (!(signature instanceof Uint8Array) || signature.length !== 64) {
     throw new Error("signer must return a 64-byte BIP-340 signature");
   }
-  return { ...tx, signature: Uint8Array.from(signature) };
+  return { ...snapshot, signature: Uint8Array.from(signature) };
 }
 
 /** Hex of a signed transaction, for `broadcastTxSync` and `validateTransaction`. */
 export function evmTxHex(tx: EVMTx): string {
   if (!tx.signature) throw new Error("transaction is not signed; call signEVMTx first");
+  if (tx.signature.length !== 64) throw new Error("signature must be a 64-byte BIP-340 signature");
   return bytesToHex(encodeEVMTx(tx));
 }
 
@@ -240,6 +252,7 @@ export async function refundVtxoId(tx: EVMTx): Promise<string> {
 /** ID of the VTXO at `index` among those the transaction creates. */
 export async function vtxoId(tx: EVMTx, index: number): Promise<string> {
   if (!tx.signature) throw new Error("transaction is not signed; call signEVMTx first");
+  if (!Number.isInteger(index) || index < 0 || index > 0xffffffff) throw new Error("index must be a uint32");
   const hash = await sha256(encodeEVMTx(tx));
   return bytesToHex(await sha256(new Writer().bytes(hash).u32(index).finish()));
 }
@@ -248,9 +261,11 @@ export async function vtxoId(tx: EVMTx, index: number): Promise<string> {
 
 /**
  * The EVM address (`msg.sender`) of a Tachi key: the standard Ethereum
- * address of the same secp256k1 key, so it matches what Ethereum wallets show
- * for it. Takes a 32-byte x-only key, a 33-byte compressed key or a 65-byte
- * uncompressed key. Returns 0x-prefixed lowercase hex.
+ * address of the same secp256k1 key. Takes a 32-byte x-only key, a 33-byte
+ * compressed key or a 65-byte uncompressed key. An x-only key stands for the
+ * even-Y point, so for a wallet key with an odd Y it gives a different address
+ * than the wallet shows; pass the 33-byte compressed key to get that one.
+ * Returns 0x-prefixed lowercase hex.
  */
 export function evmAddressFromPubKey(pubKey: BytesLike): string {
   const key = toBytes(pubKey, "pubKey");
@@ -258,6 +273,11 @@ export function evmAddressFromPubKey(pubKey: BytesLike): string {
   if (key.length === 65) {
     if (key[0] !== 0x04) throw new Error("uncompressed key must start with 0x04");
     xy = key.subarray(1);
+    const x = bytesToBigInt(xy.subarray(0, 32));
+    const y = bytesToBigInt(xy.subarray(32));
+    if (x >= P || y >= P || (y * y) % P !== (modPow(x, 3n, P) + 7n) % P) {
+      throw new Error("public key is not on secp256k1");
+    }
   } else if (key.length === 32 || key.length === 33) {
     // An x-only key has an even Y by definition (BIP-340).
     const odd = key.length === 33 ? parity(key[0]) : false;
@@ -453,6 +473,13 @@ class Writer {
     return this;
   }
   finish(): Uint8Array {
-    return concat(...this.parts);
+    // A loop, not concat(...parts): a large tx has too many parts to spread.
+    const out = new Uint8Array(this.parts.reduce((n, p) => n + p.length, 0));
+    let off = 0;
+    for (const p of this.parts) {
+      out.set(p, off);
+      off += p.length;
+    }
+    return out;
   }
 }
