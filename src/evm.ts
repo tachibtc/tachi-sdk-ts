@@ -290,6 +290,28 @@ export function evmAddressFromPubKey(pubKey: BytesLike): string {
 }
 
 /**
+ * The secret key whose public key is the even-Y point: `secretKey` itself if
+ * its Y is already even, else n - secretKey. Both sign the same BIP-340
+ * signatures, but Ethereum tools (viem, ethers, MetaMask) derive the address
+ * from the full point, so for an odd-Y key they show a different address
+ * than the Tachi `msg.sender`. Give those tools the key this returns and the
+ * addresses match `evmAddressFromPubKey` of the x-only key.
+ *
+ * `publicKey` is the 33-byte compressed key of `secretKey` (e.g.
+ * `secp256k1.getPublicKey(sk, true)` in `@noble/curves`); its prefix says the
+ * parity. The pair is not checked against each other, so pass a matching one.
+ */
+export function evenYSecretKey(secretKey: BytesLike, publicKey: BytesLike): Uint8Array {
+  const sk = toBytes(secretKey, "secretKey");
+  const pk = toBytes(publicKey, "publicKey");
+  if (sk.length !== 32) throw new Error("secretKey must be 32 bytes");
+  if (pk.length !== 33) throw new Error("publicKey must be the 33-byte compressed key");
+  const d = bytesToBigInt(sk);
+  if (d === 0n || d >= N) throw new Error("secretKey is out of range");
+  return parity(pk[0]) ? bigIntToBytes(N - d, 32) : sk;
+}
+
+/**
  * Address a contract deployed by `deployer` with `nonce` gets, the standard
  * CREATE rule. A deploy's address is fixed before it runs, so this matches
  * the receipt's `contract_address`.
@@ -311,6 +333,8 @@ function parity(prefix: number): boolean {
 
 // secp256k1: y^2 = x^3 + 7 over F_p, p = 3 mod 4, so sqrt(a) = a^((p+1)/4).
 const P = (1n << 256n) - (1n << 32n) - 977n;
+// Group order.
+const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 
 function liftX(x: bigint, odd: boolean): bigint {
   if (x >= P) throw new Error("public key is not on secp256k1");

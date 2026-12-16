@@ -51,6 +51,7 @@ import type {
   EVMAccountResponse,
   EVMStorageResponse,
   EVMLogsFilter,
+  EVMLogItem,
   EVMLogsResponse,
   TxStatusResponse,
   WithdrawResponse,
@@ -64,10 +65,33 @@ import type {
   PaymentRequest,
   ListPaymentRequestsResponse,
 } from "./types";
-import { evmTxHex, type EVMTx } from "./evm";
+import { evmTxHash, evmTxHex, type EVMTx } from "./evm";
+import { TachiHttpError, TachiRequestError } from "./errors";
 
 /** Cap on how much of a daemon error body is quoted back in a thrown Error. */
 const ERROR_BODY_MAX_CHARS = 500;
+
+/** The daemon's cap on one /tachi_evmLogs height range. */
+const EVM_LOGS_MAX_RANGE = 2_000;
+
+/** What /tachi_evmReceipt answers (HTTP 400) until the tx is in a block. */
+const EVM_NO_RECEIPT = "no evm receipt for tx";
+
+/** Resolves after `ms`, or rejects with the signal's reason once it aborts. */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 /**
  * Is this hostname a genuine loopback address?
@@ -239,7 +263,8 @@ export class TachiClient {
    * stalled, which is painful to debug in a process making many requests. The
    * original error is preserved as `cause`.
    */
-  private async request(url: string, init: RequestInit, label: string): Promise<Response> {
+  private async request(url: string, init: RequestInit, method: string, path: string): Promise<Response> {
+    const label = `${method} ${path}`;
     try {
       return await this.fetch(url, init);
     } catch (err) {
@@ -247,7 +272,9 @@ export class TachiClient {
       const name = err instanceof Error ? err.name : "Error";
       const timedOut = name === "TimeoutError" || name === "AbortError";
       const what = timedOut ? `timed out after ${this.timeoutMs}ms` : `request failed: ${reason}`;
-      throw new Error(`${label} ${what} (${new URL(this.baseUrl).host})`, { cause: err });
+      throw new TachiRequestError(`${label} ${what} (${new URL(this.baseUrl).host})`, method, path, timedOut, {
+        cause: err,
+      });
     }
   }
 
@@ -260,7 +287,7 @@ export class TachiClient {
    * message, and any failure to read it is swallowed: we must not mask the
    * original HTTP error with a decoding error.
    */
-  private async httpError(res: Response, label: string): Promise<Error> {
+  private async httpError(res: Response, method: string, path: string): Promise<TachiHttpError> {
     let detail = "";
     try {
       const text = await res.text();
@@ -269,8 +296,9 @@ export class TachiClient {
     } catch {
       // Body unreadable or already consumed — fall back to the status line.
     }
-    const base = `${label} failed: ${res.status} ${res.statusText}`;
-    return new Error(detail ? `${base} — ${detail}` : base);
+    const base = `${method} ${path} failed: ${res.status} ${res.statusText}`;
+    const message = detail ? `${base} — ${detail}` : base;
+    return new TachiHttpError(message, method, path, res.status, res.statusText, detail);
   }
 
   private async get<T>(
@@ -284,8 +312,8 @@ export class TachiClient {
         if (v !== undefined) url.searchParams.set(k, v);
       }
     }
-    const res = await this.request(url.toString(), { signal: this.signal, headers }, `GET ${path}`);
-    if (!res.ok) throw await this.httpError(res, `GET ${path}`);
+    const res = await this.request(url.toString(), { signal: this.signal, headers }, "GET", path);
+    if (!res.ok) throw await this.httpError(res, "GET", path);
     return this.parseJson<T>(res, `GET ${path}`);
   }
 
@@ -298,9 +326,10 @@ export class TachiClient {
         body: body !== undefined ? JSON.stringify(body) : undefined,
         signal: this.signal,
       },
-      `POST ${path}`,
+      "POST",
+      path,
     );
-    if (!res.ok) throw await this.httpError(res, `POST ${path}`);
+    if (!res.ok) throw await this.httpError(res, "POST", path);
     return this.parseJson<T>(res, `POST ${path}`);
   }
 
@@ -870,10 +899,47 @@ export class TachiClient {
 
   /**
    * Receipt of a TxDeploy or TxCall by transaction hash (see `evmTxHash`).
-   * Rejects if the transaction has not been applied yet.
+   * Until the tx is in a block (about one block, ~5s, after a zero-code
+   * broadcast) this rejects with a `TachiHttpError` of status 400 and body
+   * "no evm receipt for tx"; `waitForEvmReceipt` polls through that.
    */
   async getEvmReceipt(hash: string): Promise<EVMReceipt> {
     return this.get("/tachi_evmReceipt", { hash });
+  }
+
+  /**
+   * Poll `getEvmReceipt` until the tx is in a block. Takes the signed tx or
+   * its hash. Busy (429), 5xx and transport errors are retried too; any other
+   * error rejects at once. Rejects after `timeoutMs` (default 60s) with the
+   * last error as `cause`, or with the signal's reason if `signal` aborts.
+   *
+   * A receipt is returned whatever its `status`: check `status === 1`, since
+   * a reverted tx is still applied and still charged.
+   */
+  async waitForEvmReceipt(
+    txOrHash: EVMTx | string,
+    options?: { timeoutMs?: number; intervalMs?: number; signal?: AbortSignal },
+  ): Promise<EVMReceipt> {
+    const hash = typeof txOrHash === "string" ? txOrHash : await evmTxHash(txOrHash);
+    const timeoutMs = options?.timeoutMs ?? 60_000;
+    const intervalMs = options?.intervalMs ?? 1_000;
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      let lastErr: unknown;
+      try {
+        return await this.getEvmReceipt(hash);
+      } catch (err) {
+        const pending =
+          err instanceof TachiHttpError && err.status === 400 && err.body.includes(EVM_NO_RECEIPT);
+        const transient = err instanceof TachiRequestError || (err instanceof TachiHttpError && err.retryable);
+        if (!pending && !transient) throw err;
+        lastErr = err;
+      }
+      if (Date.now() + intervalMs > deadline) {
+        throw new Error(`waitForEvmReceipt: no receipt for ${hash} after ${timeoutMs}ms`, { cause: lastErr });
+      }
+      await sleep(intervalMs, options?.signal);
+    }
   }
 
   /**
@@ -910,6 +976,34 @@ export class TachiClient {
   }
 
   /**
+   * Every log from `fromHeight` to `toHeight`, however long the range: walks
+   * it in 2,000-block windows and resumes truncated scans, one request at a
+   * time. A busy node (429) rejects; catch it and resume from the height of
+   * the last log you got.
+   *
+   * @example
+   * ```ts
+   * const tip = (await client.getStats()).height; // or any known height
+   * for await (const log of client.iterEvmLogs({ fromHeight: 1, toHeight: tip, address: token })) {
+   *   console.log(log.height, log.topics);
+   * }
+   * ```
+   */
+  async *iterEvmLogs(
+    filter: EVMLogsFilter & { toHeight: number },
+  ): AsyncGenerator<EVMLogItem, void, undefined> {
+    let from = filter.fromHeight;
+    while (from <= filter.toHeight) {
+      const to = Math.min(from + EVM_LOGS_MAX_RANGE - 1, filter.toHeight);
+      const res = await this.getEvmLogs({ ...filter, fromHeight: from, toHeight: to });
+      yield* res.logs;
+      const next = res.truncated ? res.scanned_to + 1 : to + 1;
+      if (next <= from) throw new Error(`GET /tachi_evmLogs: scan made no progress at height ${from}`);
+      from = next;
+    }
+  }
+
+  /**
    * The nonce the sender's next EVM transaction must use.
    *
    * This is the `nonce` field of `/tachi_nonce`, not the deprecated
@@ -933,12 +1027,18 @@ export class TachiClient {
   }
 
   /**
-   * Broadcast a signed EVM transaction and wait for CheckTx. A zero code
-   * means it entered the mempool; read the outcome from `getEvmReceipt`
-   * once it is in a block.
+   * Broadcast a signed EVM transaction and wait for CheckTx. Takes the
+   * signed tx from `signEVMTx`, or its hex from `evmTxHex`. A zero code
+   * means it entered the mempool; read the outcome with `waitForEvmReceipt`.
+   * A non-zero code resolves too: check `result.code` and `result.log`.
    */
-  async sendEvmTx(tx: EVMTx): Promise<CometRPCResponse> {
-    return this.broadcastTxSync(evmTxHex(tx));
+  async sendEvmTx(tx: EVMTx | string): Promise<CometRPCResponse> {
+    if (typeof tx !== "string") return this.broadcastTxSync(evmTxHex(tx));
+    const hex = tx.startsWith("0x") || tx.startsWith("0X") ? tx.slice(2) : tx;
+    if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) {
+      throw new Error("sendEvmTx: tx is not valid hex");
+    }
+    return this.broadcastTxSync(hex.toLowerCase());
   }
 
   // ── Watchtower ───────────────────────────────────────────────────
