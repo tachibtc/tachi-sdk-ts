@@ -118,12 +118,14 @@ console.log(info.result);
 | `evmCall(request)` | `POST /tachi_evmCall` | Read-only EVM call, or deploy gas estimate |
 | `getEvmCode(address)` | `GET /tachi_evmCode` | Runtime code at an EVM address |
 | `getEvmReceipt(hash)` | `GET /tachi_evmReceipt` | Receipt of a deploy or call |
+| `waitForEvmReceipt(txOrHash, opts?)` | `GET /tachi_evmReceipt` | Poll until the receipt exists |
 | `getEvmLogs(filter)` | `GET /tachi_evmLogs` | Event logs by height range, address & topics (`eth_getLogs`) |
+| `iterEvmLogs(filter)` | `GET /tachi_evmLogs` | Every log in a height range of any length |
 | `getEvmPubkey(address)` | `GET /tachi_evmPubkey` | Pubkey and P2TR address an EVM address derives from |
 | `getEvmAccount(address)` | `GET /tachi_evmAccount` | EVM nonce and contract info |
 | `getEvmStorage(address, slot)` | `GET /tachi_evmStorage` | One contract storage slot |
 | `getEvmNonce(pubKey)` | `GET /tachi_nonce` | Nonce to sign the next EVM tx with |
-| `sendEvmTx(tx)` | `POST /tachi_txBroadcastSync` | Broadcast a signed EVM tx |
+| `sendEvmTx(tx)` | `POST /tachi_txBroadcastSync` | Broadcast a signed EVM tx (object or hex) |
 | `watch(filters, opts?)` | `WS /tachi_ws` | Live event stream |
 
 > **Note:** every endpoint except `/health` and the Bitcoin RPC proxy is namespaced under `tachi_`. SDK versions before 0.2.0 used unprefixed paths and will 404 against current daemons.
@@ -179,7 +181,7 @@ The SDK builds, encodes and hashes these transactions without any runtime depend
 ```ts
 import { schnorr } from "@noble/curves/secp256k1";
 import {
-  TachiClient, buildDeployTx, buildCallTx, signEVMTx, evmTxHash,
+  TachiClient, buildDeployTx, buildCallTx, signEVMTx,
   evmAddressFromPubKey, contractAddress, maxGasFeeSats,
 } from "@tachibtc/tachi-sdk-ts";
 
@@ -205,20 +207,8 @@ const sent = await client.sendEvmTx(signed);
 const check = sent.result as { code: number; log: string };
 if (check.code !== 0) throw new Error(`CheckTx rejected: ${check.log}`);
 
-// 3. Wait for it to land in a block. Until then getEvmReceipt rejects with
-// "no evm receipt for tx"; any other error is final.
-const hash = await evmTxHash(signed);
-let receipt;
-for (let tries = 0; ; tries++) {
-  try {
-    receipt = await client.getEvmReceipt(hash);
-    break;
-  } catch (err) {
-    const pending = err instanceof Error && err.message.includes("no evm receipt for tx");
-    if (!pending || tries >= 30) throw err;
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-}
+// 3. Wait for it to land in a block, about one block (~5s) later.
+const receipt = await client.waitForEvmReceipt(signed); // polls for up to 60s
 if (receipt.status !== 1) throw new Error(receipt.error);
 const token = receipt.contract_address; // also contractAddress(me, nonce)
 
@@ -231,6 +221,16 @@ Use any ABI library (viem, ethers) to build `initCode` and calldata, and to deco
 
 Things to know:
 
+- **The gas cap covers deploys.** Every deploy or call gets at most 1,000,000 gas (`MAX_GAS_PER_EVM_CALL`). Storing runtime code costs 200 gas per byte on top of running the constructor, so a contract's runtime code tops out around 4 to 4.5 KB. Past that the deploy fails with `contract creation code storage out of gas`. Simulate the deploy with `evmCall` first, and to fit: compile with optimizer `runs = 1` and `viaIR`, move code into libraries, or split the contract.
+- **Odd-Y keys get a different address in Ethereum tools.** Tachi uses the x-only key, which stands for the even-Y point, so `msg.sender` is `evmAddressFromPubKey(xOnly)`. For about half of all keys the full point has an odd Y, and viem, ethers or MetaMask show a different address for the same secret key. Signing is unaffected. To use those tools with the same address, give them `evenYSecretKey(sk, secp256k1.getPublicKey(sk, true))`, which returns n - sk for an odd-Y key.
+- **Reading events.** There is no `eth_getLogs`; use `getEvmLogs` (at most 2,000 blocks per request) or `iterEvmLogs`, which walks any range:
+
+  ```ts
+  const tip = (await client.getStats()).height;
+  for await (const log of client.iterEvmLogs({ fromHeight: 1, toHeight: tip, address: token, topic0 })) {
+    console.log(log.height, log.tx_hash, log.topics);
+  }
+  ```
 - **Status 0 still costs you.** A reverted or out-of-gas transaction still applied: its inputs were spent, its gas was charged and its nonce was used. Always check the receipt's `status`, not just the broadcast result code. A failed deploy still reports a `contract_address`.
 - **The refund VTXO is not in `outputs`.** It sits at the output index right after your outputs. `refundVtxoId(signed)` gives its ID. It only exists if some gas went unused.
 - **Use `getEvmNonce`.** It returns the nonce to sign with. The raw `/tachi_nonce` response also has a deprecated `next_nonce` field. Daemons before tachibtc/daemon#162 report it one higher, so don't sign with that.
@@ -261,6 +261,31 @@ Timeouts and transport failures name the endpoint and host, and keep the origina
 ```
 GET /health timed out after 30000ms (rpc-regtest.tachibtc.com)
 ```
+
+Both are typed, so you can branch on fields instead of matching message text:
+
+| Error | When | Fields |
+|-------|------|--------|
+| `TachiHttpError` | The daemon answered with a non-2xx status | `status`, `statusText`, `body` (the daemon's message), `method`, `path`, `retryable` (429 or 5xx) |
+| `TachiRequestError` | No response: timeout or connection failure | `timedOut`, `method`, `path`, `cause` |
+
+```ts
+import { TachiHttpError, TachiRequestError } from "@tachibtc/tachi-sdk-ts";
+
+try {
+  await client.getEvmLogs({ fromHeight, toHeight });
+} catch (err) {
+  if (err instanceof TachiHttpError && err.retryable) {
+    // node busy (429) or a 5xx: back off and retry
+  } else if (err instanceof TachiRequestError) {
+    // no response: retry a read; for a broadcast, check the tx hash first
+  } else {
+    throw err; // 4xx: the request itself is wrong
+  }
+}
+```
+
+Both extend `Error` and keep the message format above.
 
 > **A resolved promise is not always success.** `query()`, `broadcastTxAsync()`, `broadcastTxSync()`, and `bitcoinRPC()` pass through protocols that report failures *inside* an HTTP 200. Check `result.response.code` / `result.code` (with `result.log`) for the CometBFT calls, and `error !== null` for `bitcoinRPC()`. Only HTTP-level failures reject.
 

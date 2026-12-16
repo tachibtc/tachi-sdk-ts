@@ -1,12 +1,14 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { TachiClient } from "./client";
+import { TachiHttpError, TachiRequestError } from "./errors";
 import {
   buildCallTx,
   buildDeployTx,
   bytesToHex,
   contractAddress,
   encodeEVMTx,
+  evenYSecretKey,
   evmAddressFromPubKey,
   evmSigHash,
   evmTxHash,
@@ -144,6 +146,20 @@ describe("EVM addresses", () => {
     assert.throws(() => evmAddressFromPubKey("04" + "00".repeat(64)), /not on secp256k1/);
   });
 
+  it("evenYSecretKey maps an odd-Y key to n - d and keeps an even one", () => {
+    const gx = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    const one = "00".repeat(31) + "01";
+    // n - 1 is the key of -G: same x as G, odd Y.
+    const nMinus1 = "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140";
+    assert.equal(bytesToHex(evenYSecretKey(nMinus1, "03" + gx)), one);
+    assert.equal(bytesToHex(evenYSecretKey(one, "02" + gx)), one);
+    // The Ethereum address of the returned key (1) is the Tachi msg.sender of x-only G.
+    assert.equal(evmAddressFromPubKey(gx), "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf");
+    assert.throws(() => evenYSecretKey("00".repeat(32), "02" + gx), /out of range/);
+    assert.throws(() => evenYSecretKey(one, gx), /33-byte/);
+    assert.throws(() => evenYSecretKey(one, "04" + gx), /0x02 or 0x03/);
+  });
+
   it("derives contract addresses like CREATE", () => {
     assert.equal(contractAddress(EVM_ADDRESS, 0n), "0x2ccbb0ba7bcdce5877c937005b525cad49ea7788");
     assert.equal(contractAddress(EVM_ADDRESS, 1n), "0x32dfc62318cc0bd2a28f54382c2dab3d93dff958");
@@ -230,5 +246,112 @@ describe("TachiClient EVM methods", () => {
     const { c, calls } = client({ jsonrpc: "2.0", id: 1, result: { code: 0 } });
     await c.sendEvmTx(await signEVMTx(deployTx(), vectorSigner(DEPLOY)));
     assert.ok(String(calls[0].init?.body).includes(DEPLOY.hex));
+  });
+
+  it("sendEvmTx also takes the hex from evmTxHex, with or without 0x", async () => {
+    const { c, calls } = client({ jsonrpc: "2.0", id: 1, result: { code: 0 } });
+    const hex = evmTxHex(await signEVMTx(deployTx(), vectorSigner(DEPLOY)));
+    await c.sendEvmTx(hex);
+    await c.sendEvmTx("0x" + hex.toUpperCase());
+    assert.deepEqual(JSON.parse(String(calls[0].init?.body)), { tx: DEPLOY.hex });
+    assert.deepEqual(JSON.parse(String(calls[1].init?.body)), { tx: DEPLOY.hex });
+    await assert.rejects(() => c.sendEvmTx("0xabc"), /not valid hex/);
+    await assert.rejects(() => c.sendEvmTx(""), /not valid hex/);
+    assert.equal(calls.length, 2);
+  });
+});
+
+/** A client whose fetch answers from `responses` in order (status, body). */
+function scripted(responses: Array<[number, unknown]>) {
+  const calls: string[] = [];
+  const fetch = async (input: RequestInfo | URL) => {
+    calls.push(String(input));
+    const [status, body] = responses[Math.min(calls.length, responses.length) - 1];
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      statusText: status === 200 ? "OK" : "Bad Request",
+      text: async () => String(body),
+      json: async () => body,
+    } as unknown as Response;
+  };
+  return { c: new TachiClient({ baseUrl: "https://example.com", fetch }), calls };
+}
+
+describe("TachiClient errors and EVM helpers", () => {
+  it("rejects with a TachiHttpError carrying status and body", async () => {
+    const { c } = scripted([[400, "no evm receipt for tx\n"]]);
+    await assert.rejects(
+      () => c.getEvmReceipt("ab"),
+      (e: unknown) => {
+        assert.ok(e instanceof TachiHttpError);
+        assert.equal(e.name, "TachiHttpError");
+        assert.equal(e.status, 400);
+        assert.equal(e.method, "GET");
+        assert.equal(e.path, "/tachi_evmReceipt");
+        assert.equal(e.body, "no evm receipt for tx");
+        assert.equal(e.retryable, false);
+        assert.match(e.message, /GET \/tachi_evmReceipt failed: 400 Bad Request — no evm receipt for tx/);
+        return true;
+      },
+    );
+    const busy = scripted([[429, "busy"]]);
+    await assert.rejects(() => busy.c.getEvmLogs({ fromHeight: 1 }), (e: unknown) => e instanceof TachiHttpError && e.retryable);
+  });
+
+  it("rejects with a TachiRequestError on timeouts", async () => {
+    const fetch = async () => {
+      throw Object.assign(new Error("aborted"), { name: "TimeoutError" });
+    };
+    const c = new TachiClient({ baseUrl: "https://example.com", fetch });
+    await assert.rejects(
+      () => c.getHealth(),
+      (e: unknown) => e instanceof TachiRequestError && e.timedOut && e.path === "/health" && /timed out/.test(e.message),
+    );
+  });
+
+  it("waitForEvmReceipt polls until the receipt exists", async () => {
+    const receipt = { status: 1, gas_used: 2400, logs: [] };
+    const { c, calls } = scripted([
+      [400, "no evm receipt for tx"],
+      [429, "busy"],
+      [200, receipt],
+    ]);
+    const signed = await signEVMTx(deployTx(), vectorSigner(DEPLOY));
+    assert.deepEqual(await c.waitForEvmReceipt(signed, { intervalMs: 1 }), receipt);
+    assert.equal(calls.length, 3);
+    assert.ok(calls[0].includes(`hash=${DEPLOY.hash}`));
+  });
+
+  it("waitForEvmReceipt stops on other errors and on timeout", async () => {
+    const bad = scripted([[400, "hash must be 32 bytes"]]);
+    await assert.rejects(() => bad.c.waitForEvmReceipt("zz", { intervalMs: 1 }), /hash must be 32 bytes/);
+    assert.equal(bad.calls.length, 1);
+
+    const never = scripted([[400, "no evm receipt for tx"]]);
+    await assert.rejects(
+      () => never.c.waitForEvmReceipt("ab", { timeoutMs: 20, intervalMs: 5 }),
+      (e: Error) => /no receipt for ab after 20ms/.test(e.message) && e.cause instanceof TachiHttpError,
+    );
+
+    const ac = new AbortController();
+    ac.abort(new Error("stop"));
+    await assert.rejects(() => never.c.waitForEvmReceipt("ab", { intervalMs: 5, signal: ac.signal }), /stop/);
+  });
+
+  it("iterEvmLogs walks 2,000-block windows and resumes truncated scans", async () => {
+    const log = (height: number) => ({ address: "0xaa", topics: [], data: "0x", tx_hash: "h", height, tx_index: 0 });
+    const { c, calls } = scripted([
+      [200, { logs: [log(5)], scanned_to: 900, truncated: true }],
+      [200, { logs: [log(1500)], scanned_to: 2900, truncated: false }],
+      [200, { logs: [log(4000)], scanned_to: 4500, truncated: false }],
+    ]);
+    const heights: number[] = [];
+    for await (const l of c.iterEvmLogs({ fromHeight: 1, toHeight: 4500, address: "0xaa" })) heights.push(l.height);
+    assert.deepEqual(heights, [5, 1500, 4000]);
+    assert.equal(calls.length, 3);
+    assert.ok(calls[0].includes("from_height=1&to_height=2000&address=0xaa"), calls[0]);
+    assert.ok(calls[1].includes("from_height=901&to_height=2900"), calls[1]);
+    assert.ok(calls[2].includes("from_height=2901&to_height=4500"), calls[2]);
   });
 });

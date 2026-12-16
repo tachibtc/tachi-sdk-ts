@@ -1,5 +1,6 @@
 export { TachiClient } from "./client";
 export type { TachiClientOptions } from "./client";
+export { TachiHttpError, TachiRequestError } from "./errors";
 export type {
   HealthResponse,
   ValidatorInfo,
@@ -106,6 +107,7 @@ export {
   refundVtxoId,
   vtxoId,
   evmAddressFromPubKey,
+  evenYSecretKey,
   contractAddress,
   keccak256,
   toBytes,
